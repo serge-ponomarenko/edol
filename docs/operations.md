@@ -45,6 +45,346 @@ its tests/configuration helper and [nginx template](../docker/nginx/dev.conf.tem
 Legacy Compose/NanoMQ smoke assets are retired. Production deployment runs
 after successful main CI; see [production cutover](#production-installation-and-cutover).
 
+## Secure deployment: operator walkthrough
+
+Start here for public HTTPS/MQTT deployment. Dev and production use the same
+scripts, with separate directories, secrets, databases and ports. This section
+covers the currently supported Linux host with existing nginx/Docker Certbot
+infrastructure. The scripts do not install a complete reverse proxy on a blank
+server. Complete step 2 before continuing; a domain name alone is insufficient.
+Historical production migration/data-import procedures later in this document
+are not required for an ordinary update or a public-certificate transition.
+
+### Step 1 — Connect and choose exactly one environment
+
+Open a terminal on your computer and connect to your Linux server:
+
+```bash
+ssh YOUR_LINUX_USER@YOUR_SERVER_ADDRESS
+```
+
+Replace both uppercase values with the login supplied by the server owner.
+All commands below run in that SSH terminal, as the user who normally deploys
+EDOL. Do not start a root shell. Commands beginning with `sudo` ask for that
+user's Linux password; nothing is displayed while typing it.
+
+Install Docker Engine and its Compose plugin using the official instructions
+for [Debian](https://docs.docker.com/engine/install/debian/) or your distribution.
+This is a host-administration prerequisite; do not reinstall Docker on an
+already running shared server. Git, Python 3.11+, OpenSSL, tar and a text editor
+must also be installed. No host Java or Maven installation is needed for
+server deployment: the supplied Dockerfiles build the Java applications.
+
+```bash
+python3 --version
+docker compose version
+docker info --format '{{.ServerVersion}}'
+command -v git openssl tar nano
+```
+
+Expected: Python 3.11 or newer, a working Compose plugin and a Docker server
+version, without permission errors. If Docker says permission denied, have the
+server owner grant this deployment user Docker access, then log out/in. Do not
+solve it by running all EDOL commands with sudo: persistent files must belong
+to the normal deployment user.
+
+Choose ONE block and keep the same terminal open for the remaining steps:
+
+```bash
+# DEV ONLY
+export EDOL_ENV=dev
+export EDOL_ROOT=/srv/edol-dev
+```
+
+```bash
+# PRODUCTION ONLY — changes the real installation
+export EDOL_ENV=prod
+export EDOL_ROOT=/srv/edol
+```
+
+If the connection closes, reconnect and repeat the appropriate block before
+using commands containing `$EDOL_ROOT` or `$EDOL_ENV`.
+
+### Step 2 — Have the shared HTTPS entry point ready
+
+The shared nginx/Certbot installation must meet this exact interface:
+
+| Item | Required value in the standard setup |
+| --- | --- |
+| Compose directory | `/srv/nginx`, with services named `nginx` and `certbot` |
+| nginx container | `nginx-home` (or set `proxy_container` in EDOL config) |
+| Certbot certificate storage on host | `/srv/nginx/certbot`, mounted at `/etc/letsencrypt` in both services |
+| Challenge files | host `/srv/nginx/html`, mounted at `/var/www/certbot` in both services |
+| Certificate renewal | existing `certbot-docker-renew.timer` / `.service`; renews through the same Compose service and reloads nginx |
+| Shared Docker bridge | external network `edol-reverse-proxy`, with a stable nginx IPv4 |
+
+If using different directories or a different renewal service name, enter
+those in `public_tls` in step 4. Compose service names `nginx` and `certbot`
+are used by the bootstrap script and must exist. A new host needs its nginx
+owner to establish this interface first; EDOL does not generate its Compose
+file, HTTP challenge server blocks or complete nginx configuration.
+
+Before certificate issuance, create DNS records and HTTP port-80 challenge
+routes for the Hub and authentication names. Use these existing routing
+instructions and files:
+
+- [Configure nginx and DNS](#4-configure-nginx-and-dns).
+- [Dev routing template](../docker/nginx/dev.conf.template).
+- [Production routing template](../docker/nginx/prod.conf.template).
+
+The HTTP challenge location serves `/.well-known/acme-challenge/` from
+`/var/www/certbot`. On a new ingress, start with HTTP challenge routes; obtain
+certificates before enabling HTTPS blocks that reference their files. The
+bootstrap finishes by checking and reloading nginx, so its configuration must
+be valid at that point. Do not paste a second complete server configuration
+on top of an existing one: merge the appropriate routes into the existing
+blocks. Keep other applications' domains and routes.
+
+For the standard same-hostname HTTPS/MQTT setup, set the Hub DNS record to
+**DNS only** in Cloudflare (grey cloud). Its ordinary orange-cloud HTTP proxy
+does not carry raw MQTT. This changes the HTTPS route too. A separate DNS-only
+MQTT hostname is an alternative, configured as `mqtt_public_host`; the scripts
+do not create DNS records for you.
+
+| Traffic from Internet | Dev example | Production example | Destination |
+| --- | --- | --- | --- |
+| HTTP challenge | TCP 80 | TCP 80 | shared nginx TCP 80 |
+| Website / Agent HTTPS | TCP 443 | TCP 443 | shared nginx TCP 443 |
+| Agent MQTT TLS | TCP 18884 | TCP 18885 | EDOL host's configured `mqtt_port` |
+
+DNS must point at the server's public address. On a home router, configure
+port forwarding to the server's private address; on a hosted server, configure
+the provider firewall. These settings are outside EDOL scripts. Keep PostgreSQL,
+private Core/AMS/Hub ports and broker plaintext unavailable from the Internet.
+If an external MQTT port differs from the host port, set `mqtt_public_port` to
+the external one. The broker itself uses internal port 8883 automatically.
+
+### Step 3 — Get the reviewed source and prepare persistent directories
+
+```bash
+git clone https://github.com/serge-ponomarenko/edol.git ~/edol-source
+cd ~/edol-source
+git fetch origin
+git checkout YOUR_REVIEWED_BRANCH_OR_TAG
+export EDOL_SOURCE="$PWD"
+```
+
+Replace `YOUR_REVIEWED_BRANCH_OR_TAG` with the approved branch or release tag
+containing the public-TLS changes. Do not run clone again if this dedicated
+checkout already exists: enter it, fetch and select the approved revision.
+Keep a full clone for production; `--depth 1` is not supported there. Gitea may
+use your own repository URL instead of the public GitHub mirror.
+
+```bash
+sudo install -d -m 0700 -o "$(id -un)" -g "$(id -gn)" "$EDOL_ROOT"
+install -d -m 0700 "$EDOL_ROOT/releases" "$EDOL_ROOT/secure"
+```
+
+These commands prepare directories; they do not delete an existing instance.
+Do not use a source checkout as the persistent instance directory.
+
+### Step 4 — Create a NEW configuration OR upgrade the EXISTING one
+
+For a genuinely new installation only:
+
+```bash
+python3 docker/deploy/init_config.py --environment "$EDOL_ENV" --mode secure \
+  --output "$EDOL_ROOT/secure/instance.json"
+```
+
+Expected: `Created new protected instance configuration`. If it says the file
+already exists, STOP this new-install branch: it is an existing installation.
+Never remove the file to make the command succeed.
+
+For an existing private-CA installation instead:
+
+```bash
+python3 docker/deploy/init_config.py --environment "$EDOL_ENV" --mode secure \
+  --output "$EDOL_ROOT/secure/instance.json" --upgrade-public-tls
+```
+
+Expected: `Enabled public TLS; all existing identity fields and secrets
+preserved`. This opts in; it does not yet change the running broker. If the
+instance already uses public TLS, no upgrade command is needed for updates.
+Do not copy the Dev instance file into production.
+
+Edit only the required operator values:
+
+```bash
+nano "$EDOL_ROOT/secure/instance.json"
+```
+
+In nano, Ctrl+O then Enter saves; Ctrl+X exits. Keep JSON quotes and commas.
+Use JSON `true`/`false` or the shown string values; do not write Python `True`.
+
+| Field | What to enter |
+| --- | --- |
+| `bind_address` | server private IPv4, e.g. `192.168.0.200` |
+| `subnet` | unused private Docker /24, different for each instance; generated Dev `10.253.92.0/24`, Prod `10.253.94.0/24` |
+| `hub_origin` | complete public website origin, e.g. `https://dev.edol.s-pon.dev` or `https://edol.s-pon.dev`; no trailing slash |
+| `auth_origin` | public login origin, e.g. `https://auth.dev.edol.s-pon.dev` or `https://auth.edol.s-pon.dev`; no trailing slash |
+| `hub_port`, `core_port`, `ams_port`, `mqtt_port` | unused, distinct host ports; keep existing values when migrating |
+| `proxy_address` | nginx's actual IPv4 on `edol-reverse-proxy`, without `/24`; not an application address |
+| `smtp.host`, `.port`, `.from`, `.user`, `.password` | provider's SMTP server/port, sender and login/API password |
+| `smtp.auth`, `.starttls` | provider requirements, normally `"true"` and `"true"`; use its submission/STARTTLS port, not an implicit-TLS-only endpoint |
+| `public_tls.email` | actual contact email for certificate management |
+| `public_tls.webroot` | container path `/var/www/certbot` in the standard setup |
+| `public_tls.certbot_directory` | host Compose directory `/srv/nginx` |
+| `public_tls.certbot_config_dir` | host certificate directory `/srv/nginx/certbot` |
+| `public_tls.renewal_service` | existing service `certbot-docker-renew.service` |
+| `mqtt_tls` | `"public"` for this procedure |
+| `secrets`, `project`, `environment`, `mode` | keep helper-generated values; keep existing values during migration |
+| `mqtt_cert_dir`, `mqtt_truststore` | keep helper-generated/existing values; public MQTT uses the adjacent `public-mqtt` directory and does not require the old truststore |
+
+To read nginx's network address without printing any credentials:
+
+```bash
+docker inspect --format '{{(index .NetworkSettings.Networks "edol-reverse-proxy").IPAddress}}' nginx-home
+```
+
+Expected: the address entered as `proxy_address`. The nginx owner must keep it
+stable in its Compose configuration. Do not recreate shared nginx merely to
+change an address. Production defaults use host ports 8090/8091/8099/18885;
+Dev defaults use 18090/18091/18099/18884. These are examples, not mandatory public
+ports. Keep SMTP and secrets in this file only; do not paste it into chat/logs.
+
+### Step 5 — Run the privileged certificate bootstrap ONCE
+
+From the same source checkout and terminal:
+
+```bash
+sudo python3 docker/deploy/public_tls.py bootstrap \
+  --config "$EDOL_ROOT/secure/instance.json"
+```
+
+Enter the Linux sudo password if requested. Successful output ends with
+`Public MQTT TLS installed; existing authority and device identities retained.`
+If bootstrap fails, stop here; do not start deployment with missing TLS files.
+The script does not print private command diagnostics. Do not publish the
+protected config or private key while asking for help.
+
+This command reuses existing certificates when valid, obtains missing ones
+through the existing Certbot container, retains existing certificate names,
+checks/reloads nginx and installs MQTT certificate/key files. It adds an
+instance-specific refresh service and a post-renewal trigger to the existing
+renewal service. A failed Dev refresh does not prevent a Prod refresh. It
+installs no new timer and does not replace another site's renewal settings.
+
+For this shared host, running bootstrap/reloading nginx affects shared ingress;
+coordinate it with its owner. Ordinary later application updates do not need
+sudo, another bootstrap, manual certificate copies or an Agent flash. Bootstrap
+is needed again after reinstalling its host integration or changing the
+certificate-management configuration/source worker version.
+
+### Step 6 — Deploy through Gitea OR directly, not both
+
+**Gitea Dev:** repository -> Actions -> `dev-secure-deploy` -> Run workflow ->
+select the reviewed branch -> Run. Wait for the deployment job to finish green.
+A branch push alone does not run this Dev deployment. See the exact
+[SSH secret names](#5-add-gitea-actions-secrets); never use your workstation's
+SSH alias as a runner hostname.
+
+**Gitea production:** prepare the production config/TLS and independent
+`EDOL_PROD_SSH_*` secrets BEFORE merge/push to `main`. A successful main CI
+build/Quality Gate automatically starts `prod-deploy`; selecting Dev does not
+configure production. The production job checks out the main revision with
+full history. Do not trigger an unprepared production deploy just to see if it
+works. A local commit or PR alone does not deploy production.
+
+For a direct deployment instead of Gitea, run ONE corresponding command from
+the reviewed source checkout, as the normal deployment user:
+
+```bash
+# DEV ONLY
+python3 docker/deploy/dev_deploy.py deploy-dev --mode secure \
+  --config /srv/edol-dev/secure/instance.json --revision "$(git rev-parse HEAD)"
+```
+
+```bash
+# PRODUCTION ONLY
+python3 docker/deploy/dev_deploy.py deploy-prod --mode secure \
+  --config /srv/edol/secure/instance.json --revision "$(git rev-parse HEAD)" \
+  --source-generation "$(git rev-list --count HEAD)"
+```
+
+After the job/command finishes, list this instance's services:
+
+```bash
+docker compose -f "$EDOL_ROOT/secure/state/compose.json" ps
+```
+
+Expected: the seven services (PostgreSQL, Keycloak, MQTT and four EDOL apps)
+are running/healthy. This command only reads status. Use the configured Hub
+URL in step 7 to check the actual user-facing result.
+
+Expected: a final `Deploy complete` message. Both paths build/pull images,
+validate certificates and proxy identity, apply migrations and wait for
+readiness. Production additionally takes its built-in protected backup; this
+is not an optional manual backup campaign and must not be bypassed. Do not run
+a manual deployment concurrently with Gitea. If it fails, retain the logs and
+state and consult step 9; do not erase/reinitialize the installation.
+
+### Step 7 — Open the website and connect a printer
+
+Open your `hub_origin` in a browser. For a new secure installation, Register,
+verify the email, then log in. The first login creates your personal tenant
+with OWNER access. Add the printer in Hub. A deployment does not create your
+account, printer or inventory. SMTP configuration is applied on deployment;
+registration email delivery still depends on the configured provider.
+
+For AGENT mode, open the printer's Agent management page and issue a pairing
+code. On universal Agent firmware, join its setup Wi-Fi, enter home Wi-Fi,
+EDOL hostname (without `https://`), HTTPS port (normally 443), printer LAN
+host/serial/access code and the pairing code. MQTT address/port are discovered
+through HTTPS. Codes expire after five minutes; create a new one if needed.
+The printer's LAN MQTT/FTPS settings are separate from EDOL server ports.
+
+Existing firmware can remain installed when it already trusts the public
+issuer and uses the correct endpoint/ports. Firmware with private-only trust
+cannot learn public roots from a server change. Changing the installed server
+certificate does not change the Agent credential or printer binding. The
+[device procedure](#secure-dev-agent-setup) covers old/manual endpoint settings.
+
+### Step 8 — Routine updates and certificate renewal
+
+For later updates, use the same Gitea workflow (or the same direct command)
+and the SAME protected config/state. Do not rerun new-config generation,
+recreate the broker authority, erase NVS or re-pair an already working Agent.
+Certificate renewal uses the existing timer independently of application
+releases. To see its state without forcing issuance:
+
+```bash
+systemctl status certbot-docker-renew.timer --no-pager
+systemctl status "edol-public-tls-edol-$EDOL_ENV-secure.service" --no-pager
+docker compose -f "$EDOL_ROOT/secure/state/compose.json" ps
+```
+
+The timer should be active. The refresh service is a oneshot: `inactive (dead)`
+after successful completion is normal; `failed` is not. A newly installed
+service may not yet have run. After deployment, containers should be healthy;
+Notify's healthcheck proves process liveness only. For an existing Agent,
+look for Online and a current camera image in Hub; this does not require
+sending printer commands or starting a test print.
+
+### Step 9 — If a command fails
+
+| Message / symptom | Action |
+| --- | --- |
+| `sudo: a password is required` | run the documented sudo command interactively as the authorized operator; never send the password to an assistant |
+| config file already exists | use the existing-instance branch; do not delete the file |
+| `stage=proxy-trust` | compare actual nginx network IP to `proxy_address`; coordinate any correction, then redeploy; do not weaken the trust rule |
+| certificate/public TLS failure before deployment | check DNS-only routing, forwarded ports, configured webroot and existing Certbot setup; do not disable verification |
+| service `failed` after automatic renewal | inspect `sudo journalctl -u "edol-public-tls-edol-$EDOL_ENV-secure.service" -n 40 --no-pager` locally; do not share secrets/raw config |
+| `stage=smtp-config` | correct SMTP values in the protected config and redeploy |
+| `stage=backup` in production | inspect the named private artifact/stderr on the host; do not bypass backup or run migrations manually |
+| containers healthy but Agent offline | check its configured hostname/ports, public roots and current binding; do not factory-reset as a first step |
+
+Stop after an error; a failed post-stop deployment can leave its own services
+stopped intentionally. Never use `docker compose down -v`, delete instance.json,
+remove the PostgreSQL volume, copy Dev secrets to Prod, change host DNS/DHCP or
+blindly rerun initialization as a recovery shortcut. Recovery and legacy-data
+migration have separate procedures below.
+
 ## First secure dev launch on edol-server
 
 These are operator instructions; repository preparation does not execute them.
@@ -53,7 +393,7 @@ with secure mode to test registration. Home is a separate trusted-LAN mode.
 
 ### 1. Push and prepare the directories
 
-Push the reviewed commit to `EDOL-048`. Obtain a separate checkout of that
+Push the reviewed commit to the approved deployment branch. Obtain a separate checkout of that
 revision on the server, e.g. `/home/serge/edol-dev-setup`; do not reset a shared
 application checkout. Run the following from that repository root:
 
@@ -261,7 +601,7 @@ python3 docker/deploy/dev_deploy.py render --mode secure \
 docker compose -f /srv/edol-dev/secure/state/compose.json config --quiet
 ```
 
-In Gitea Actions select `dev-secure-deploy`, choose `EDOL-048`, run manually and
+In Gitea Actions select `dev-secure-deploy`, choose the reviewed branch, run manually and
 check the source SHA. If not listed, check workflow discovery/branch/Actions
 settings; do not run a legacy deployment job. A push starts no deployment.
 
@@ -708,7 +1048,7 @@ renaming anything.
 
 ### 3. Prepare independent production secrets and trust
 
-From a separate checkout of the reviewed EDOL-048 revision:
+From a separate checkout of the reviewed deployment revision:
 
 ```bash
 python3 docker/deploy/init_config.py --environment prod --mode secure \
@@ -739,9 +1079,9 @@ services. The existing coordinated production backup remains required.
 
 ### 4. Configure ingress and Gitea manually
 
-The owner has created DNS-only records for `edol.s-pon.dev` and
-`auth.edol.s-pon.dev`; verify their actual resolution and certificates during
-setup. Provision public HTTPS certificates through the existing nginx/ACME
+Confirm DNS-only routing for the production MQTT hostname before public-TLS
+activation. A prior screenshot showed edol.s-pon.dev Proxied; Dev acceptance
+does not establish its current production DNS mode. Provision public HTTPS certificates through the existing nginx/ACME
 procedure. Back up nginx configuration first and merge
 [production routing](../docker/nginx/prod.conf.template) into the existing
 configuration, including the separate auth server. Resolve template inputs
@@ -818,7 +1158,7 @@ python3 docker/deploy/dev_deploy.py render --mode secure \
 docker compose -f /srv/edol/secure/state/compose.json config --quiet
 ```
 
-Review the diff and tests, push EDOL-048, open the PR to main, wait for tests
+Review the diff and tests, push the reviewed feature branch, open the PR to main, wait for tests
 and Sonar, fix actionable failures and require a fresh green run. Merge only
 after the server/backup/ingress/SSH prerequisites above are complete. Each
 push to main triggers `CI`; `prod-deploy` is a dependent job in the **same**

@@ -108,80 +108,99 @@ See [architecture](docs/architecture.md) and [tenant ownership](docs/contracts/t
 | `home` | One owner on a trusted private network | Installation tenant; no OIDC registration; keep every endpoint private |
 | `secure` | HTTPS access with multiple isolated tenants | Keycloak OIDC, verified email, OWNER membership, service identities and forced database RLS |
 
-Secure Dev functional testing has been completed by the owner. The owner has
-also deployed Secure production and restored legacy business data under the
-new tenant/printer identities; history, inventory and maintenance are visible
-in the dashboard. Production is under observation. A persistent DNS solution
-scoped to EDOL remains unresolved after the host-wide DNS workaround was
-reverted. Running containers do not establish restart/redeployment readiness
-or full Internet-facing and physical-device acceptance.
+Secure Dev runs the public HTTPS/MQTT deployment path. The existing Agent
+reconnected after the November 17 deployment without reflashing; current
+telemetry and a camera frame were verified. The same code supports production,
+but an existing private-CA production instance needs its own opt-in, certificate
+bootstrap and direct MQTT DNS routing before deployment. Dev success does not
+mean that production has already been migrated.
 
-## Fresh installation
+## Installation and deployment
 
-Use a Linux Docker host with Docker Compose v2 (`up --wait` support), Python
-3.11+, OpenSSL, Git and tar. Source builds use the supplied Dockerfiles;
-a host Java/Maven installation is needed only for local development.
+For a step-by-step command walkthrough, start with
+[Secure deployment: operator walkthrough](docs/operations.md#secure-deployment-operator-walkthrough).
+It explains where to type commands, which values to enter, what success looks
+like and what to do if a step fails. You do not need Java/Maven knowledge or a
+host Java installation to deploy: Docker builds and runs the services.
 
-Clone this repository into a source directory separate from persistent state.
-For example, with an accessible repository URL:
+| What you want to do | Start here |
+| --- | --- |
+| Install Secure Dev or production | [Choose environment and follow steps 1–7](docs/operations.md#step-1--connect-and-choose-exactly-one-environment) |
+| Switch an existing instance from a private MQTT CA | [Existing configuration in step 4](docs/operations.md#step-4--create-a-new-configuration-or-upgrade-the-existing-one), then bootstrap and deploy |
+| Update an already prepared instance through Gitea | [Step 6](docs/operations.md#step-6--deploy-through-gitea-or-directly-not-both) |
+| Understand automatic certificate renewal | [Step 8](docs/operations.md#step-8--routine-updates-and-certificate-renewal) |
+| Diagnose a failed deployment | [Step 9](docs/operations.md#step-9--if-a-command-fails) |
+| Move legacy business data to Secure production | [Separate production cutover/import runbook](docs/operations.md#production-installation-and-cutover) |
+
+The shared scripts support both Dev and Prod. They generate independent
+passwords/configuration, build images, provision databases, apply migrations
+and start services. Public TLS bootstrap obtains/installs certificates through
+the existing Docker Certbot setup and attaches MQTT refresh to its existing
+renewal timer. Normal Gitea deployment then needs no manual certificate copies
+or Agent firmware build.
+
+**One-time host preparation still matters:** Docker/Compose, nginx/Certbot,
+public DNS, firewall/port forwarding and the private proxy network must exist.
+EDOL scripts do not install a complete public entry point on a blank Linux
+server. The walkthrough states the required interface and links the routing
+templates; do not skip that preparation. Supply SMTP and ACME contact data in
+the protected instance configuration.
+
+Dev state lives under `/srv/edol-dev`; production state lives under `/srv/edol`.
+The same hostname can carry HTTPS on 443 and raw MQTT on a separate forwarded
+port (standard examples: Dev 18884, Prod 18885). It must resolve directly for
+raw MQTT: use Cloudflare **DNS only**, or configure a separate DNS-only MQTT
+hostname. Do not change a shared production hostname without coordinating the
+HTTPS impact.
+
+### Gitea workflow
+
+- Dev: push the reviewed branch, then manually run `dev-secure-deploy` in Actions.
+- Production: prepare its configuration/TLS and `EDOL_PROD_SSH_*` secrets first.
+  A push/merge to `main` runs CI; successful build/Quality Gate starts
+  `prod-deploy` automatically. A Dev run does not prepare production for you.
+- A local commit is not a deployment. Do not run a direct server deployment
+  concurrently with a Gitea job. [Exact commands and secret names](docs/operations.md#step-6--deploy-through-gitea-or-directly-not-both).
+
+### Data and Agent continuity
+
+Updates preserve accounts, printer bindings, broker identities, inventory,
+history, installation keys and media. Never delete `instance.json`, reset
+broker authority or run `docker compose down -v` to perform an update.
+Production's built-in pre-migration backup remains part of deployment.
+
+Agent validates server certificates against trusted public CA roots, rather
+than pinning a short-lived server certificate. Firmware containing the supported
+ISRG roots can survive certificate renewal and server redeployment without
+reflashing. Reinstall with restored configuration/database/broker state also
+preserves pairing. An empty replacement database needs a new pairing code,
+not a different firmware image. Private-only firmware requires a separate trust
+migration; a server cannot silently add roots to an existing ESP32.
+
+### Home installation on a trusted LAN
+
+Home has no public OIDC registration and must remain private. From a reviewed
+Linux source checkout with Docker/Compose and Python available:
 
 ```bash
-git clone https://github.com/serge-ponomarenko/edol.git ~/edol-source
-cd ~/edol-source
 sudo install -d -m 0700 -o "$(id -un)" -g "$(id -gn)" /srv/edol
 install -d -m 0700 /srv/edol/releases /srv/edol/home
 python3 docker/deploy/init_config.py --environment prod --mode home \
   --output /srv/edol/home/instance.json
+nano /srv/edol/home/instance.json
 ```
 
-Review the generated private address, ports and subnet in a protected editor.
-Keep the generated passwords. Then deploy Home from the reviewed checkout:
+Set the actual private server address, unused ports/subnet and private
+`hub_origin`; keep generated passwords. Then deploy from the same checkout:
 
 ```bash
-revision="$(git rev-parse HEAD)"
 python3 docker/deploy/dev_deploy.py deploy-prod --mode home \
-  --config /srv/edol/home/instance.json --revision "$revision" \
+  --config /srv/edol/home/instance.json --revision "$(git rev-parse HEAD)" \
   --source-generation "$(git rev-list --count HEAD)"
 ```
 
-Open the private `hub_origin` from the configuration and add a printer. Home
-requires a trusted network; do not publish its ports to the Internet.
-
-For **Secure production**, follow the complete
-[production installation and cutover runbook](docs/operations.md#production-installation-and-cutover):
-create independent secrets and MQTT trust, configure public HTTPS and SMTP,
-then render and deploy. All example domains, addresses and ports are operator
-inputs; third-party installations must replace them. Gitea is optional for a
-manual installation.
-
-The first deployment provisions empty databases and immutable migrations. It
-creates no application account, printer, filament, spool or print history.
-Secure users register, verify their email and receive a personal tenant with
-OWNER access on first login. Add printers through Hub; pairing and enabling
-connections are explicit steps. Configure Telegram in the tenant's settings.
-
-Later deployments preserve databases, device bindings, broker authority,
-installation keys and media. Protect the entire instance configuration,
-certificate/key directories, state, retained source releases and PostgreSQL
-volume. Never use `docker compose down -v` as an update procedure.
-
-## Updates and CI
-
-Gitea PRs targeting `main` run deployment/realm checks, the full Maven reactor
-(including Docker-dependent tests) and SonarQube Quality Gate. A push to `main`
-repeats those checks for the resulting commit; only a successful `build` job
-permits automatic `prod-deploy`. Protect `main` against direct pushes and
-require the CI status. Production SSH secrets are separate from Dev secrets.
-
-Dev deployment remains manual (`dev-secure-deploy` / `dev-home-deploy`).
-Production changes use the independent `/srv/edol` instance. See
-[operations](docs/operations.md) for server preparation, secrets, ingress,
-backups, readiness, failure recovery and legacy-data migration gates.
-
-Upgrading a legacy single-tenant installation requires a coordinated backup,
-an isolated restore rehearsal and an explicit mapping to the new tenant and
-printer. Do not restore an old full database over a registered Secure instance
-or run the current migrations blindly against the old production volume.
+Open the configured private `hub_origin` and add your printer. Do not generate
+a second config over an existing instance. [Home details](docs/operations.md#home-mode-and-healthchecks).
 
 ## Development
 
