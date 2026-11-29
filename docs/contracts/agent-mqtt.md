@@ -168,3 +168,16 @@ public root set in Agent permits leaf/key replacement and reinstallations
 without rebuilding firmware. Restored identity data preserves pairing; lost
 server identity data requires new pairing, not reflashing. Firmware supporting
 only an installation's private CA needs a separately authorized migration.
+
+## Agent and printer availability
+
+An authenticated heartbeat proves Agent activity, not printer availability.
+Core records successfully processed `print` objects separately. Printer evidence
+expires after 60 seconds and is immediately invalidated by heartbeat flags showing
+Wi-Fi loss, Bambu disconnection or unhealthy Bambu telemetry. Healthy heartbeats
+and other Agent activity cannot establish ONLINE or extend printer freshness.
+A new processed printer report restores ONLINE. Model-upload grace preserves only
+an already observed, fresh printer for its bounded duration; explicit disconnect
+invalidates that grace. Monitor and connectivity consumers share this decision.
+Topics, credentials and event payload formats are unchanged, including for older
+firmware. Notify continues to report Core's real state transitions.

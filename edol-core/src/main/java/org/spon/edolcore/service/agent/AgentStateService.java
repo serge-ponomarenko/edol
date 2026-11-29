@@ -1,11 +1,9 @@
 package org.spon.edolcore.service.agent;
 
-import lombok.Data;
-import lombok.Getter;
-import lombok.RequiredArgsConstructor;
 import org.spon.edolcore.model.dto.AgentHeartbeatDto;
 import org.springframework.stereotype.Service;
 
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Map;
@@ -13,123 +11,70 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
 @Service
-@Getter
-@RequiredArgsConstructor
 public class AgentStateService {
+    private static final Duration FRESHNESS = Duration.ofSeconds(60);
+    private final Map<UUID, AgentState> states = new ConcurrentHashMap<>();
+    private final Clock clock;
 
-    private final Map<UUID, AgentState> states =
-            new ConcurrentHashMap<>();
+    public AgentStateService() {
+        this(Clock.systemUTC());
+    }
+
+    AgentStateService(Clock clock) {
+        this.clock = clock;
+    }
 
     public void update(UUID printerId, AgentHeartbeatDto heartbeat) {
-        AgentState state =
-                states.computeIfAbsent(
-                        printerId,
-                        id -> new AgentState()
-                );
-
-        state.setWifiConnected(heartbeat.isWifiConnected());
-        state.setBambuConnected(heartbeat.isBambuConnected());
-        state.setBambuHealthy(heartbeat.isBambuHealthy());
-        state.setCameraHealthy(heartbeat.isCameraHealthy());
-        state.setEdolConnected(heartbeat.isEdolConnected());
-        state.setLastHeartbeat(Instant.now());
-
+        Instant now = clock.instant();
+        boolean printerHealthy = heartbeat.isWifiConnected()
+                && heartbeat.isBambuConnected() && heartbeat.isBambuHealthy();
+        states.compute(printerId, (id, previous) -> new AgentState(now,
+                printerHealthy && previous != null ? previous.lastPrinterReport() : null,
+                printerHealthy && previous != null ? previous.suppressOfflineUntil() : null));
     }
 
-    public boolean isOnline(UUID printerId) {
+    public boolean isAgentOnline(UUID printerId) {
         AgentState state = states.get(printerId);
-
-        if (state == null) {
-            return false;
-        }
-
-        if (isOfflineSuppressed(printerId)) {
-            return true;
-        }
-
-        return state.getLastHeartbeat() != null
-                && Duration.between(
-                state.getLastHeartbeat(),
-                Instant.now()
-        ).toSeconds() < 60;
+        return state != null && fresh(state.lastActivity(), clock.instant());
     }
 
-    public boolean isHealthy(UUID printerId) {
+    public boolean isPrinterOnline(UUID printerId) {
         AgentState state = states.get(printerId);
-
-        if (state == null) {
-            return false;
-        }
-
-        return state.isWifiConnected()
-                && state.isBambuConnected()
-                && state.isBambuHealthy();
+        if (state == null || state.lastPrinterReport() == null) return false;
+        Instant now = clock.instant();
+        return (fresh(state.lastActivity(), now) && fresh(state.lastPrinterReport(), now))
+                || (state.suppressOfflineUntil() != null && now.isBefore(state.suppressOfflineUntil()));
     }
 
-    public void suppressOffline(
-            UUID printerId,
-            Duration duration
-    ) {
-        AgentState state =
-                states.computeIfAbsent(
-                        printerId,
-                        id -> new AgentState()
-                );
-
-        state.setSuppressOfflineUntil(
-                Instant.now().plus(duration)
-        );
-    }
-
-    public void clearOfflineSuppression(
-            UUID printerId
-    ) {
-        AgentState state = states.get(printerId);
-
-        if (state == null) {
-            return;
-        }
-
-        state.setSuppressOfflineUntil(null);
-    }
-
-    public boolean isOfflineSuppressed(
-            UUID printerId
-    ) {
-        AgentState state = states.get(printerId);
-
-        if (state == null) {
-            return false;
-        }
-
-        Instant suppressUntil =
-                state.getSuppressOfflineUntil();
-
-        return suppressUntil != null
-                && suppressUntil.isAfter(
-                Instant.now()
-        );
+    public void recordPrinterReport(UUID printerId) {
+        Instant now = clock.instant();
+        states.compute(printerId, (id, previous) -> new AgentState(now, now,
+                previous == null ? null : previous.suppressOfflineUntil()));
     }
 
     public void recordActivity(UUID printerId) {
-        AgentState state =
-                states.computeIfAbsent(
-                        printerId,
-                        id -> new AgentState()
-                );
-
-        state.setLastHeartbeat(Instant.now());
+        Instant now = clock.instant();
+        states.compute(printerId, (id, previous) -> new AgentState(now,
+                previous == null ? null : previous.lastPrinterReport(),
+                previous == null ? null : previous.suppressOfflineUntil()));
     }
 
-    @Data
-    private static class AgentState {
-        private boolean wifiConnected;
-        private boolean bambuConnected;
-        private boolean bambuHealthy;
-        private boolean cameraHealthy;
-        private boolean edolConnected;
-        private Instant lastHeartbeat;
-        private Instant suppressOfflineUntil;
+    public void suppressOffline(UUID printerId, Duration duration) {
+        Instant now = clock.instant();
+        states.computeIfPresent(printerId, (id, previous) ->
+                fresh(previous.lastPrinterReport(), now)
+                        ? new AgentState(previous.lastActivity(), previous.lastPrinterReport(), now.plus(duration))
+                        : previous);
     }
 
+    public void clearOfflineSuppression(UUID printerId) {
+        states.computeIfPresent(printerId, (id, previous) ->
+                new AgentState(previous.lastActivity(), previous.lastPrinterReport(), null));
+    }
+
+    private static boolean fresh(Instant observed, Instant now) {
+        return observed != null && now.isBefore(observed.plus(FRESHNESS));
+    }
+
+    private record AgentState(Instant lastActivity, Instant lastPrinterReport, Instant suppressOfflineUntil) { }
 }

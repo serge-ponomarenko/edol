@@ -36,9 +36,8 @@ public class AgentHeartbeatMonitor {
 
     private void monitor(UUID printerId) {
         var printer = printerManagementService.getPrinter(printerId);
-            if (printer.getConnectionMode() == PrinterConnectionMode.AGENT
-                    && !agentStateService.isOfflineSuppressed(printerId)) {
-                if (agentStateService.isOnline(printerId)) {
+            if (printer.getConnectionMode() == PrinterConnectionMode.AGENT) {
+                if (agentStateService.isPrinterOnline(printerId)) {
                     connectivityStateService.setConnected(printerId);
                 } else {
                     connectivityStateService.setDisconnected(printerId);

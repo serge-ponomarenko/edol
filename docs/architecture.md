@@ -19,6 +19,15 @@ existing main-push source deployment. See [release operations](operations.md#rel
 
 ## Runtime and Data Flows
 
+For AGENT printers, Core tracks Agent activity separately from printer availability.
+Only successfully processed printer telemetry establishes printer ONLINE; heartbeats
+cannot establish or refresh that evidence. Missing printer reports expire after
+60 seconds, and a heartbeat reporting an unhealthy/disconnected printer invalidates
+the previous evidence. The existing bounded model-upload grace can preserve an
+already observed printer, but cannot override an explicit disconnect or create
+ONLINE without a printer report. The monitor and connectivity provider use the
+same decision. Printer event topics and Notify consumption are unchanged.
+
 1. A printer reports telemetry directly or through an agent. Core resolves the printer, updates its in-memory runtime state, and derives application events.
 2. Core handles those events for print lifecycle, metadata, camera, recovery, and commands, then publishes integration events under `edolcore/#`.
 3. Hub consumes the Core integration-event contract for persistent print and inventory effects. In `secure-multi-tenant` mode, Notify consumes only its declared printer and print topics, and AMS consumes only `edolcore/ams` and `edolcore/print/ams`; both validate the additive v2 envelope before using its tenant context. Home retains the legacy trusted-network subscriptions.

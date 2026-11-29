@@ -7,6 +7,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.spon.edolcore.persistence.printer.PrinterConnectionMode;
 import org.spon.edolcore.service.LogContextFactory;
 import org.spon.edolcore.service.PrinterStateService;
+import org.spon.edolcore.service.agent.AgentStateService;
 import org.spon.edolcore.service.printer.connectivity.PrinterConnectivityStateService;
 import org.spon.edolcore.service.printer.management.PrinterManagementService;
 import org.springframework.beans.factory.annotation.Value;
@@ -24,6 +25,7 @@ public class BambuTelemetryConsumer {
     private final ObjectMapper mapper = new ObjectMapper();
     private final LogContextFactory logContextFactory;
     private final PrinterConnectivityStateService printerConnectivityStateService;
+    private final AgentStateService agentStateService;
 
     @Value("${bambu.show-raw-mqtt}")
     private boolean showRawMqttMessages;
@@ -53,12 +55,17 @@ public class BambuTelemetryConsumer {
                         );
             }
 
-            if (root.has("print")) {
+            if (root != null && root.path("print").isObject()) {
                 stateService.update(
                         printerId,
                         root.get("print")
                 );
-                printerConnectivityStateService.setConnected(printerId);
+                if (connectionMode == PrinterConnectionMode.AGENT) {
+                    agentStateService.recordPrinterReport(printerId);
+                }
+                if (connectionMode != PrinterConnectionMode.AGENT || agentStateService.isPrinterOnline(printerId)) {
+                    printerConnectivityStateService.setConnected(printerId);
+                }
             }
 
         } catch (Exception e) {

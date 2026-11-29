@@ -274,8 +274,9 @@ class AgentPairingMigrationTest {
                 agent.publish(prefix + "/heartbeat", ("{\"agentId\":\"" + identity.agentId() + "\",\"wifiConnected\":true}")
                         .getBytes(java.nio.charset.StandardCharsets.UTF_8), 1, false);
                 assertThat(processed.poll(5, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
-                assertThat(states.isOnline(printerA)).isTrue();
-                assertThat(states.isOnline(printerB)).isFalse();
+                assertThat(states.isAgentOnline(printerA)).isTrue();
+                assertThat(states.isPrinterOnline(printerA)).isFalse();
+                assertThat(states.isAgentOnline(printerB)).isFalse();
                 var commandReceived = new java.util.concurrent.CountDownLatch(1);
                 agent.subscribe(prefix + "/commands/agent", (topic, message) -> commandReceived.countDown());
                 String commandTopic = asTenant(tenantA, () -> mqtt.commandTopic(printerA, AGENT_COMMAND));

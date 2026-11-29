@@ -13,6 +13,8 @@ Entries describe meaningful changes rather than individual commits.
 
 ### Fixed
 
+- Derive Agent printer availability from fresh printer telemetry instead of Agent heartbeats, preventing false ONLINE/OFFLINE notifications while the printer is powered off.
+
 - Restore secure browser spool loading with active tenant membership, CSRF and printer/spool ownership checks; verify AMS event ownership through Core instead of requiring a manual printer mapping.
 
 - Send CSRF tokens with allocation edits and finalization in secure Hub, and report rejected requests instead of silently leaving allocation unchanged.

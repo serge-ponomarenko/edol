@@ -26,7 +26,7 @@ public class DefaultPrinterConnectivityProvider
         return switch (printer.getConnectionMode()) {
             case DIRECT -> connectionManager.isConnected(printerId);
 
-            case AGENT -> agentStateService.isOnline(printerId);
+            case AGENT -> agentStateService.isPrinterOnline(printerId);
         };
     }
 }
