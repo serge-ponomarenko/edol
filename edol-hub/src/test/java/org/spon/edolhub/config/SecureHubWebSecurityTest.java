@@ -60,7 +60,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 
 @WebMvcTest(
-        controllers = {TenantSelectionController.class, org.spon.edolhub.controller.CorePrinterProxyController.class,
+        controllers = {org.spon.edolhub.controller.SpoolChangeController.class, TenantSelectionController.class, org.spon.edolhub.controller.CorePrinterProxyController.class,
                 org.spon.edolhub.controller.TelegramSettingsController.class,
                 org.spon.edolhub.controller.NotifyTelegramConfigurationController.class},
         properties = {"edol.deployment.mode=secure-multi-tenant", "edol-core.url=http://synthetic.invalid"},
@@ -115,6 +115,94 @@ class SecureHubWebSecurityTest {
 
     @MockitoBean
     private org.spon.edolhub.service.TenantTelegramSettingsService telegramSettings;
+
+    @MockitoBean
+    private org.spon.edolhub.repository.FilamentSpoolRepository spoolRepository;
+
+    @Test
+    void spoolButtonRequiresActiveBrowserTenantCsrfAndOwnedResources() throws Exception {
+        UUID tenant = UUID.randomUUID();
+        UUID printer = UUID.randomUUID();
+        MockHttpSession session = authenticatedSession();
+        session.setAttribute(HubSessionAttributes.ACTIVE_TENANT_ID, tenant);
+        when(membershipService.hasActiveMembership(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.eq(tenant)))
+                .thenReturn(true);
+        var material = new org.spon.edolhub.model.entity.MaterialType();
+        material.setName("PLA");
+        var filament = new org.spon.edolhub.model.entity.Filament();
+        filament.setColorHex("#123456");
+        filament.setMaterialType(material);
+        var spool = new org.spon.edolhub.model.entity.FilamentSpool();
+        spool.setFilament(filament);
+        when(spoolRepository.findByIdAndFilamentTenantId(9L, tenant)).thenAnswer(invocation -> {
+            org.assertj.core.api.Assertions.assertThat(tenantContext.getCurrentTenantId()).isEqualTo(tenant);
+            return java.util.Optional.of(spool);
+        });
+        String path = "/s/" + printer + "/9/3";
+        mockMvc.perform(post(path).session(session)).andExpect(status().isForbidden());
+        mockMvc.perform(post(path).session(session).with(csrf().useInvalidToken())).andExpect(status().isForbidden());
+        org.mockito.Mockito.verifyNoInteractions(restTemplate, spoolRepository, printerAccessService);
+        mockMvc.perform(post(path).session(session).with(csrf())).andExpect(redirectedUrl("/s/9"));
+        verify(printerAccessService).getPrinter(printer);
+        verify(restTemplate).exchange(org.mockito.ArgumentMatchers.eq("http://synthetic.invalid/api/printers/" + printer + "/commands/spool-change"),
+                org.mockito.ArgumentMatchers.eq(org.springframework.http.HttpMethod.POST),
+                org.mockito.ArgumentMatchers.any(org.springframework.http.HttpEntity.class), org.mockito.ArgumentMatchers.eq(String.class));
+        org.mockito.Mockito.clearInvocations(restTemplate);
+        mockMvc.perform(post("/s/" + printer + "/10/3").session(session).with(csrf())).andExpect(status().isNotFound());
+        UUID foreignPrinter = UUID.randomUUID();
+        org.mockito.Mockito.doThrow(new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.NOT_FOUND))
+                .when(printerAccessService).getPrinter(foreignPrinter);
+        mockMvc.perform(post("/s/" + foreignPrinter + "/9/3").session(session).with(csrf())).andExpect(status().isNotFound());
+        when(membershipService.hasActiveMembership(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.eq(tenant)))
+                .thenReturn(false);
+        mockMvc.perform(post(path).session(session).with(csrf())).andExpect(redirectedUrl("/tenants/select"));
+        mockMvc.perform(post(path).session(authenticatedSession()).with(csrf())).andExpect(redirectedUrl("/tenants/select"));
+        mockMvc.perform(post(path).with(csrf()).with(org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.jwt()
+                .jwt(jwt -> jwt.claim("azp", "edol-ams-service"))
+                .authorities(AuthorityUtils.createAuthorityList("SCOPE_tenant.context")))
+                .header("X-EDOL-Tenant-Id", tenant.toString())).andExpect(status().isForbidden());
+        org.mockito.Mockito.verifyNoInteractions(restTemplate);
+    }
+
+    @Test
+    void amsBearerIngressRequiresClientScopesTenantAndIgnoresBrowserSession() throws Exception {
+        UUID tenant = UUID.randomUUID();
+        UUID printer = UUID.randomUUID();
+        String path = "/s/" + printer + "/9/3";
+        var material = new org.spon.edolhub.model.entity.MaterialType();
+        material.setName("PLA");
+        var filament = new org.spon.edolhub.model.entity.Filament();
+        filament.setColorHex("#123456");
+        filament.setMaterialType(material);
+        var spool = new org.spon.edolhub.model.entity.FilamentSpool();
+        spool.setFilament(filament);
+        when(spoolRepository.findByIdAndFilamentTenantId(9L, tenant)).thenAnswer(invocation -> {
+            org.assertj.core.api.Assertions.assertThat(tenantContext.getCurrentTenantId()).isEqualTo(tenant);
+            return java.util.Optional.of(spool);
+        });
+        mockMvc.perform(post(path).header("Authorization", "Bearer trusted-ams")
+                        .header("X-EDOL-Tenant-Id", tenant.toString()))
+                .andExpect(redirectedUrl("/s/9"));
+        verify(restTemplate).exchange(org.mockito.ArgumentMatchers.anyString(),
+                org.mockito.ArgumentMatchers.eq(org.springframework.http.HttpMethod.POST),
+                org.mockito.ArgumentMatchers.any(org.springframework.http.HttpEntity.class), org.mockito.ArgumentMatchers.eq(String.class));
+        org.mockito.Mockito.clearInvocations(restTemplate);
+        for (String token : java.util.List.of("wrong-client", "missing-tenant-scope", "missing-spool-scope")) {
+            mockMvc.perform(post(path).header("Authorization", "Bearer " + token)
+                    .header("X-EDOL-Tenant-Id", tenant.toString())).andExpect(status().isForbidden());
+        }
+        mockMvc.perform(post(path).header("Authorization", "Bearer trusted-ams")).andExpect(status().isBadRequest());
+        mockMvc.perform(post(path).header("Authorization", "Bearer trusted-ams")
+                .header("X-EDOL-Tenant-Id", tenant.toString(), UUID.randomUUID().toString())).andExpect(status().isBadRequest());
+        mockMvc.perform(post("/s/" + printer + "/10/3").header("Authorization", "Bearer trusted-ams")
+                .header("X-EDOL-Tenant-Id", UUID.randomUUID().toString())).andExpect(status().isNotFound());
+        MockHttpSession browser = authenticatedSession();
+        browser.setAttribute(HubSessionAttributes.ACTIVE_TENANT_ID, tenant);
+        mockMvc.perform(post(path).session(browser).header("Authorization", "Bearer invalid-token")
+                .header("X-EDOL-Tenant-Id", tenant.toString())).andExpect(status().isUnauthorized());
+        org.mockito.Mockito.verifyNoInteractions(restTemplate);
+        org.assertj.core.api.Assertions.assertThat(tenantContext.hasCurrentTenant()).isFalse();
+    }
 
     @Test
     void telegramSettingsRequireOwnerAndCsrfAndNeverReturnTheStoredToken() throws Exception {
@@ -337,7 +425,19 @@ class SecureHubWebSecurityTest {
         @Bean
         JwtDecoder jwtDecoder() {
             return token -> {
-                throw new UnsupportedOperationException("JWT decoding is not exercised by this browser-session test");
+                if (!java.util.Set.of("trusted-ams", "wrong-client", "missing-tenant-scope", "missing-spool-scope").contains(token)) {
+                    throw new org.springframework.security.oauth2.jwt.BadJwtException("Invalid synthetic token");
+                }
+                String scopes = switch (token) {
+                    case "missing-tenant-scope" -> "hub.spool.change";
+                    case "missing-spool-scope" -> "tenant.context";
+                    default -> "tenant.context hub.spool.read hub.spool.change";
+                };
+                return org.springframework.security.oauth2.jwt.Jwt.withTokenValue(token)
+                        .header("alg", "RS256").subject("service")
+                        .claim("azp", token.equals("wrong-client") ? "other-service" : "edol-ams-service")
+                        .claim("scope", scopes).issuedAt(Instant.now().minusSeconds(60))
+                        .expiresAt(Instant.now().plusSeconds(300)).build();
             };
         }
 

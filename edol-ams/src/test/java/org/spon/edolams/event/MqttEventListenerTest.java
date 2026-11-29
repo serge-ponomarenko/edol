@@ -100,7 +100,7 @@ class MqttEventListenerTest {
                 new AmsPrinterTenantProperties(List.of(
                         new AmsPrinterTenantProperties.PrinterTenant(printerId, tenantId),
                         new AmsPrinterTenantProperties.PrinterTenant(agentPrinter, tenantId))),
-                tenants);
+                tenants, coreClient(List.of(printerId, agentPrinter)));
         ReflectionTestUtils.invokeMethod(resolver, "validateMappings");
         var listener = new MqttEventListener(realChanger, DeploymentMode.SECURE_MULTI_TENANT, resolver);
         AtomicInteger writes = new AtomicInteger();
@@ -151,8 +151,8 @@ class MqttEventListenerTest {
         listener.handle(new GenericMessage<>(envelope(3, tenantId)
                 .put("printerId", UUID.randomUUID().toString()).toString()));
 
-        assertThat(output.getOut()).contains("stage=tenant_mapping", "reason=unmapped_printer",
-                "category=IllegalArgumentException", "category=UnmappedAmsPrinterException", "type=ams.slot.loaded");
+        assertThat(output.getOut()).contains("stage=tenant_mapping", "reason=tenant_mapping",
+                "category=IllegalArgumentException", "category=HttpClientErrorException", "type=ams.slot.loaded");
         verifyNoInteractions(changer);
         assertThat(observation(listener).snapshot().rejectedEnvelope()).isZero();
         assertThat(observation(listener).snapshot().processingFailures()).isEqualTo(2);
@@ -205,9 +205,44 @@ class MqttEventListenerTest {
     private MqttEventListener secureListener() {
         var resolver = new AmsPrinterTenantResolver(DeploymentMode.SECURE_MULTI_TENANT,
                 new AmsPrinterTenantProperties(List.of(new AmsPrinterTenantProperties.PrinterTenant(printerId, tenantId))),
-                tenants);
+                tenants, coreClient(List.of(printerId)));
         ReflectionTestUtils.invokeMethod(resolver, "validateMappings");
         return new MqttEventListener(changer, DeploymentMode.SECURE_MULTI_TENANT, resolver);
+    }
+
+    @Test
+    void processesUnmappedPrinterOnlyAfterCoreConfirmsOwnership() {
+        var builder = RestClient.builder().baseUrl("https://core.test");
+        var server = MockRestServiceServer.bindTo(builder).build();
+        var resolver = new AmsPrinterTenantResolver(DeploymentMode.SECURE_MULTI_TENANT,
+                new AmsPrinterTenantProperties(List.of()), tenants, builder.build());
+        var listener = new MqttEventListener(changer, DeploymentMode.SECURE_MULTI_TENANT, resolver);
+        String uri = "https://core.test/api/printers/" + printerId + "/state";
+        server.expect(requestTo(uri)).andRespond(org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess());
+        server.expect(requestTo(uri)).andRespond(org.springframework.test.web.client.response.MockRestResponseCreators.withStatus(org.springframework.http.HttpStatus.NOT_FOUND));
+        doAnswer(invocation -> {
+            assertThat(tenants.currentTenantId()).isEqualTo(tenantId);
+            return null;
+        }).when(changer).setAmsSpoolIntoSlot(printerId, 2);
+        listener.handle(new GenericMessage<>(envelope(3, tenantId).toString()));
+        listener.handle(new GenericMessage<>(envelope(3, UUID.randomUUID()).toString()));
+        verify(changer).setAmsSpoolIntoSlot(printerId, 2);
+        assertThat(observation(listener).snapshot().processingFailures()).isEqualTo(1);
+        assertThatThrownBy(tenants::currentTenantId).isInstanceOf(IllegalStateException.class);
+        server.verify();
+    }
+
+    private RestClient coreClient(List<UUID> knownPrinters) {
+        return RestClient.builder().baseUrl("https://core.test")
+                .requestInterceptor((request, body, execution) -> {
+                    assertThat(tenants.currentTenantId()).isEqualTo(tenantId);
+                    boolean known = knownPrinters.stream().anyMatch(id ->
+                            request.getURI().getPath().equals("/api/printers/" + id + "/state"));
+                    if (!known) {
+                        throw new org.springframework.web.client.HttpClientErrorException(org.springframework.http.HttpStatus.NOT_FOUND);
+                    }
+                    return new org.springframework.mock.http.client.MockClientHttpResponse(new byte[0], org.springframework.http.HttpStatus.OK);
+                }).build();
     }
 
     private ObjectNode envelope(int version, UUID tenant) {

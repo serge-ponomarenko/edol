@@ -86,7 +86,12 @@ Dashboard command POSTs carry the server-rendered CSRF token and report HTTP
 rejection or uncertain network outcomes. The Hub proxy retains its authenticated
 RestTemplate interceptor and printer ownership check; Core selects DIRECT Bambu
 or the persisted, usable Agent MQTT authority. HTTP acceptance is distinct from
-observing a printer state change in subsequent telemetry.
+observing a printer state change in subsequent telemetry. Browser spool-loading
+forms additionally require an OIDC session with an active tenant membership;
+the shared spool route retains tenant-scoped printer/spool ownership checks.
+An exact-route bearer-only security chain handles AMS spool API requests with
+stateless JWT authentication, required AMS client/scopes and one tenant header.
+It never authenticates a browser cookie session; browser forms keep CSRF enabled.
 
 Hub projects Core printers with the same UUID. Jobs, maintenance, allocation,
 recovery, statistics, command routes and dashboard state are printer-scoped.
@@ -196,9 +201,13 @@ legacy markers, rejected envelopes and processing failures, without logging
 payloads or using tenant/printer/topic IDs as counter dimensions. Validated
 delivery includes duplicates and later processing failures or denials.
 
-AMS resolves tenant context from a validated v2/v3 envelope, an authenticated
-terminal binding or an approved printer mapping. Unknown mappings fail before
-downstream calls. Hub restricts AMS JWT ingress to the exact spool routes and
+AMS validates each v2/v3 envelope's tenant/printer pair through Core's authenticated,
+tenant-scoped state endpoint before invoking event handlers. Core checks persisted
+ownership before runtime access; denial, unavailability or a non-200 response
+blocks handling. Event-derived mappings are never cached. Approved static mappings
+remain an additional mismatch guard and are required for trusted-LAN routes;
+secure terminal requests use their authenticated persisted binding.
+Hub restricts AMS JWT ingress to the exact spool routes and
 Core accepts tenant headers only from allowlisted service clients. Notify
 selects recipients from the trusted processing tenant.
 The trusted-LAN AMS routes `/ams/state`, `/ams/find` and `/ams/set-spool`

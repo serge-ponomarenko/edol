@@ -82,7 +82,7 @@ class SpoolControllerTest {
         return new AmsPrinterTenantResolver(
                 DeploymentMode.HOME,
                 new AmsPrinterTenantProperties(List.of()),
-                new AmsTenantContext()
+                new AmsTenantContext(), RestClient.create()
         );
     }
 }

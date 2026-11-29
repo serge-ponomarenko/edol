@@ -19,16 +19,27 @@ import org.springframework.security.web.authentication.UsernamePasswordAuthentic
 import org.springframework.security.web.context.SecurityContextHolderFilter;
 import org.springframework.security.oauth2.server.resource.web.authentication.BearerTokenAuthenticationFilter;
 import org.springframework.http.HttpMethod;
+import org.spon.edolhub.service.TenantContext;
+import org.springframework.security.authorization.AuthorizationDecision;
+import org.springframework.security.oauth2.client.authentication.OAuth2AuthenticationToken;
+import org.springframework.security.oauth2.core.oidc.user.OidcUser;
+import org.springframework.core.annotation.Order;
+import org.springframework.security.config.http.SessionCreationPolicy;
+import org.springframework.security.web.context.NullSecurityContextRepository;
 
 @Configuration
 @RequiredArgsConstructor
 public class SecurityConfig {
+
+    private static final String SPOOL_FIND = "/api/spools/find";
+    private static final String SPOOL_FIND_BY_ID = "/api/spools/find-by-id";
 
     private final OidcLoginSuccessHandler oidcLoginSuccessHandler;
     private final HubSessionExpiryFilter hubSessionExpiryFilter;
     private final ActiveTenantContextFilter activeTenantContextFilter;
     private final HubServiceTenantContextFilter hubServiceTenantContextFilter;
     private final ObjectProvider<AmsCompatibilityIngressFilter> amsCompatibilityIngressFilter;
+    private final TenantContext tenantContext;
 
     @Bean
     @ConditionalOnProperty(name = "edol.deployment.mode", havingValue = "home")
@@ -40,6 +51,33 @@ public class SecurityConfig {
     }
 
     @Bean
+    @Order(1)
+    @ConditionalOnProperty(name = "edol.deployment.mode", havingValue = "secure-multi-tenant")
+    SecurityFilterChain amsBearerSecurityFilterChain(HttpSecurity http) {
+        // Explicit bearer credentials only: never use a browser session on this ingress.
+        http.securityMatcher(request -> {
+                    String authorization = request.getHeader("Authorization");
+                    String path = request.getRequestURI();
+                    boolean route = ("POST".equals(request.getMethod()) && path.matches("/s/[^/]+/[^/]+/[^/]+"))
+                            || ("GET".equals(request.getMethod())
+                            && (path.equals(SPOOL_FIND) || path.equals(SPOOL_FIND_BY_ID)));
+                    return route && authorization != null && authorization.regionMatches(true, 0, "Bearer ", 0, 7);
+                })
+                .csrf(AbstractHttpConfigurer::disable)
+                .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+                .securityContext(context -> context.securityContextRepository(new NullSecurityContextRepository()))
+                .authorizeHttpRequests(auth -> auth
+                        .requestMatchers(HttpMethod.GET, SPOOL_FIND, SPOOL_FIND_BY_ID)
+                        .hasAuthority("SCOPE_hub.spool.read")
+                        .requestMatchers(HttpMethod.POST, "/s/*/*/*").hasAuthority("SCOPE_hub.spool.change")
+                        .anyRequest().denyAll())
+                .oauth2ResourceServer(resourceServer -> resourceServer.jwt(jwt -> { }))
+                .addFilterAfter(hubServiceTenantContextFilter, BearerTokenAuthenticationFilter.class);
+        return http.build();
+    }
+
+    @Bean
+    @Order(2)
     @ConditionalOnProperty(name = "edol.deployment.mode", havingValue = "secure-multi-tenant")
     SecurityFilterChain secureSecurityFilterChain(
             HttpSecurity http,
@@ -60,10 +98,19 @@ public class SecurityConfig {
                         .requestMatchers("/tenants/select").authenticated()
                         .requestMatchers(HttpMethod.GET, "/internal/notify/telegram/tenants", "/internal/notify/telegram/settings")
                         .hasAuthority("SCOPE_hub.notify.read")
-                        .requestMatchers(HttpMethod.GET, "/api/spools/find", "/api/spools/find-by-id")
+                        .requestMatchers(HttpMethod.GET, SPOOL_FIND, SPOOL_FIND_BY_ID)
                         .hasAnyAuthority("SCOPE_hub.spool.read", "ROLE_AMS_COMPATIBILITY")
                         .requestMatchers(HttpMethod.POST, "/s/*/*/*")
-                        .hasAnyAuthority("SCOPE_hub.spool.change", "ROLE_AMS_COMPATIBILITY")
+                        .access((authentication, context) -> {
+                            var caller = authentication.get();
+                            boolean browser = caller instanceof OAuth2AuthenticationToken token
+                                    && token.getPrincipal() instanceof OidcUser
+                                    && tenantContext.hasCurrentTenant();
+                            boolean service = caller.getAuthorities().stream().anyMatch(authority ->
+                                    authority.getAuthority().equals("SCOPE_hub.spool.change")
+                                            || authority.getAuthority().equals("ROLE_AMS_COMPATIBILITY"));
+                            return new AuthorizationDecision(browser || service);
+                        })
                         .anyRequest().authenticated()
                 )
                 .oauth2Login(oauth -> oauth

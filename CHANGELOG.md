@@ -13,6 +13,8 @@ Entries describe meaningful changes rather than individual commits.
 
 ### Fixed
 
+- Restore secure browser spool loading with active tenant membership, CSRF and printer/spool ownership checks; verify AMS event ownership through Core instead of requiring a manual printer mapping.
+
 - Send CSRF tokens with allocation edits and finalization in secure Hub, and report rejected requests instead of silently leaving allocation unchanged.
 - Keep DIRECT printer MQTT session state in memory so non-root Core does not require a writable application directory; report connection failure stages and reason codes.
 - Run Core with the deployment operator's UID/GID so private models and metadata remain readable by instance backups.
