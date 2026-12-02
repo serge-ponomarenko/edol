@@ -101,7 +101,8 @@ class AmsPrinterTenantResolverTest {
         }
         assertThatThrownBy(context::currentTenantId).isInstanceOf(IllegalStateException.class);
         for (int attempt = 0; attempt < 5; attempt++) {
-            assertThatThrownBy(() -> resolver.openForEnvelope(printer, UUID.randomUUID())).isInstanceOf(RuntimeException.class);
+            UUID foreignTenant = UUID.randomUUID();
+            assertThatThrownBy(() -> resolver.openForEnvelope(printer, foreignTenant)).isInstanceOf(RuntimeException.class);
             assertThatThrownBy(context::currentTenantId).isInstanceOf(IllegalStateException.class);
         }
         assertThatThrownBy(() -> resolver.withPrinter(printer, () -> {})).isInstanceOf(UnmappedAmsPrinterException.class);

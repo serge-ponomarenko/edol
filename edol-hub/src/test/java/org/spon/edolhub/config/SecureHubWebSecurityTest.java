@@ -48,6 +48,7 @@ import java.util.Map;
 import java.util.UUID;
 
 import static org.hamcrest.Matchers.containsString;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -150,7 +151,7 @@ class SecureHubWebSecurityTest {
         org.mockito.Mockito.clearInvocations(restTemplate);
         mockMvc.perform(post("/s/" + printer + "/10/3").session(session).with(csrf())).andExpect(status().isNotFound());
         UUID foreignPrinter = UUID.randomUUID();
-        org.mockito.Mockito.doThrow(new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.NOT_FOUND))
+        doThrow(new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.NOT_FOUND))
                 .when(printerAccessService).getPrinter(foreignPrinter);
         mockMvc.perform(post("/s/" + foreignPrinter + "/9/3").session(session).with(csrf())).andExpect(status().isNotFound());
         when(membershipService.hasActiveMembership(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.eq(tenant)))
