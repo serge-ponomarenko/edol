@@ -936,7 +936,7 @@
         }
     }
 
-    function openReplaceFilamentModal(
+    async function openReplaceFilamentModal(
         filamentId
     ) {
 
@@ -944,11 +944,17 @@
             'replaceSourceFilamentId'
         ).value = filamentId;
 
-        loadFilaments(
-            filamentId
-        );
-
+        document.getElementById('targetFilamentId').value = '';
+        document.getElementById('selectedFilamentLabel').textContent = '-- Select filament --';
+        const menu = document.getElementById('filamentDropdownMenu');
+        menu.textContent = 'Loading filaments...';
         replaceFilamentModal.show();
+
+        try {
+            await loadFilaments(filamentId);
+        } catch {
+            menu.textContent = 'Failed to load filaments. Close and reopen to retry.';
+        }
 
     }
 
@@ -1028,7 +1034,7 @@
                 </a>
 
             `)
-                .join('');
+                .join('') || 'No other filaments available.';
 
     }
 

@@ -7,6 +7,7 @@ import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.spon.edolhub.model.dto.PrintAllocationPreviewDto;
+import org.spon.edolhub.model.dto.AllocationFilamentOptionDto;
 import org.spon.edolhub.model.entity.Filament;
 import org.spon.edolhub.model.entity.PrintAllocationPreview;
 import org.spon.edolhub.model.entity.PrintJob;
@@ -21,6 +22,7 @@ import org.spon.edolhub.service.spool.AllocationMutationService;
 import org.spon.edolhub.service.spool.PrintAllocationPreviewMapper;
 import org.spon.edolhub.service.spool.PrintAllocationReconciliationService;
 import org.springframework.ui.Model;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 import java.util.List;
 import java.util.Optional;
@@ -30,6 +32,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 @ExtendWith(MockitoExtension.class)
 class PrintAllocationControllerTest {
@@ -117,6 +122,32 @@ class PrintAllocationControllerTest {
         when(filamentRepository.findAllByTenantIdOrderByFullId(TENANT_ID))
                 .thenReturn(List.of(filament));
 
-        assertThat(controller.filaments(PRINTER_ID, "black")).containsExactly(filament);
+        assertThat(controller.filaments(PRINTER_ID, "black"))
+                .containsExactly(new AllocationFilamentOptionDto(null, "PLA Black", null, null));
+        verify(printerAccessService).getPrinter(PRINTER_ID);
+    }
+
+    @Test
+    void filamentOptionsSerializeWithoutAccessingDetachedAssociations() throws Exception {
+        Filament filament = new Filament() {
+            @Override
+            public org.spon.edolhub.model.entity.Tenant getTenant() {
+                throw new org.hibernate.LazyInitializationException("Detached tenant association");
+            }
+        };
+        filament.setId(7L);
+        filament.setFullId("PLA Black");
+        filament.setColorHex("#000000");
+        filament.setColorName("Black");
+        when(filamentRepository.findAllByTenantIdOrderByFullId(TENANT_ID))
+                .thenReturn(List.of(filament));
+
+        MockMvcBuilders.standaloneSetup(controller).build()
+                .perform(get("/api/printers/{printerId}/allocations/filaments", PRINTER_ID)
+                        .param("query", ""))
+                .andExpect(status().isOk())
+                .andExpect(content().json("""
+                        [{"id":7,"fullId":"PLA Black","colorHex":"#000000","colorName":"Black"}]
+                        """, org.springframework.test.json.JsonCompareMode.STRICT));
     }
 }

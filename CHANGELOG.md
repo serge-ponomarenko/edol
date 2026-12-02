@@ -13,6 +13,8 @@ Entries describe meaningful changes rather than individual commits.
 
 ### Fixed
 
+- Restore allocation filament replacement options by returning serializable catalog fields without lazy entity associations, and show loading failures or an empty catalog in the dialog.
+
 - Derive Agent printer availability from fresh printer telemetry instead of Agent heartbeats, preventing false ONLINE/OFFLINE notifications while the printer is powered off.
 
 - Restore secure browser spool loading with active tenant membership, CSRF and printer/spool ownership checks; verify AMS event ownership through Core instead of requiring a manual printer mapping.

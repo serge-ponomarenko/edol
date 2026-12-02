@@ -1,6 +1,7 @@
 package org.spon.edolhub.controller;
 
 import lombok.RequiredArgsConstructor;
+import org.spon.edolhub.model.dto.AllocationFilamentOptionDto;
 import org.spon.edolhub.model.dto.AllocationSpoolOptionDto;
 import org.spon.edolhub.model.dto.PrintAllocationPreviewDto;
 import org.spon.edolhub.model.entity.Filament;
@@ -106,7 +107,7 @@ public class PrintAllocationController {
 
     @GetMapping("/api/printers/{printerId}/allocations/filaments")
     @ResponseBody
-    public List<Filament> filaments(
+    public List<AllocationFilamentOptionDto> filaments(
             @PathVariable UUID printerId,
             @RequestParam("query")
             String query
@@ -123,7 +124,9 @@ public class PrintAllocationController {
                                         query.toLowerCase()
                                 )
                 )
-                //.limit(20)
+                .map(f -> new AllocationFilamentOptionDto(
+                        f.getId(), f.getFullId(), f.getColorHex(), f.getColorName()
+                ))
                 .toList();
     }
 
